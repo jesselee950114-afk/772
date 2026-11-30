@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>72 宋｜二元樹選擇權評價</title>
+<style>
+  :root { color-scheme: light; }
+  body { margin: 0; padding: 16px; background: #f3f3f3; color: #222;
+         font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; }
+  .badge { display: inline-block; background: #217346; color: #fff; font-size: 28px; font-weight: 700;
+           padding: 6px 18px; border-radius: 8px; letter-spacing: 2px; }
+  h1 { font-size: 18px; margin: 10px 0 12px; font-weight: 600; }
+  .wrap { position: relative; overflow: auto; background: #fff; border: 1px solid #bbb; max-height: 80vh; }
+  table { border-collapse: collapse; table-layout: fixed; font-size: 14px; font-family: Consolas, "Courier New", monospace; }
+  th, td { border: 1px solid #d4d4d4; height: 22px; padding: 0 4px; white-space: nowrap; overflow: hidden; }
+  th { background: #e6e6e6; font-weight: 400; color: #444; text-align: center; position: sticky; top: 0; z-index: 2; }
+  th.rh { left: 0; z-index: 3; width: 28px; min-width: 28px; position: sticky; }
+  tbody th { position: sticky; left: 0; top: auto; z-index: 1; }
+  td { width: 80px; min-width: 80px; text-align: right; }
+  td.lbl { text-align: left; font-family: inherit; }
+  td input, td select { width: 100%; box-sizing: border-box; border: 0; background: #fffbe6; font: inherit; text-align: right; padding: 2px 0; }
+  td.res { background: #e8f3ea; font-weight: 700; }
+  .btn { position: absolute; z-index: 4; height: 55px; border: 1px solid #4a7ab8; border-radius: 10px;
+         background: #6a97d2; color: #fff; font-size: 16px; font-family: inherit; cursor: pointer;
+         box-shadow: 0 2px 3px rgba(0,0,0,.25); }
+  .btn:hover { background: #5788c6; }
+  .btn:active { transform: translateY(1px); box-shadow: none; }
+  .note { font-size: 12px; color: #666; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="badge">72 宋</div>
+<h1>二元樹模型選擇權評價（CRR Binomial Tree）</h1>
+
+<div class="wrap" id="wrap">
+  <table id="sheet"></table>
+  <button class="btn" id="btnClear" style="left:56px; top:376px; width:130px;">清除樹</button>
+  <button class="btn" id="btnCalc"  style="left:212px; top:376px; width:104px;">計算選擇權</button>
+</div>
+<div class="note">黃底為輸入欄（B1:B8）。OpType：C＝買權、P＝賣權；ExType：A＝美式、E＝歐式。</div>
+
+<script>
+const COLS = 25, ROWS = 30;           // A..Y, rows 1..30 (supports n up to 20)
+const tree = {};                      // 樹格內容，key = "row,col"（對應 VBA 的 Cells(row, col)）
+
+const colName = c => { let s = ""; while (c > 0) { const m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = (c - m - 1) / 26; } return s; };
+const fmt = v => typeof v === "number" ? String(Number(v.toPrecision(7))) : v;   // 類似 Excel 通用格式
+
+// ---- 建立試算表畫面 ----
+const labels = { 1: "Spot", 2: "K", 3: "T", 4: "r", 5: "VoL", 6: "n", 7: "OpType", 8: "ExType", 9: "選擇權價值=" };
+const defaults = { 1: 70, 2: 80, 3: 1, 4: 0.02, 5: 0.2, 6: 5 };
+(function build() {
+  let h = '<thead><tr><th class="rh"></th>';
+  for (let c = 1; c <= COLS; c++) h += `<th>${colName(c)}</th>`;
+  h += "</tr></thead><tbody>";
+  for (let r = 1; r <= ROWS; r++) {
+    h += `<tr><th class="rh">${r}</th>`;
+    for (let c = 1; c <= COLS; c++) {
+      let inner = "", cls = "", style = "";
+      if (c === 1 && labels[r]) { inner = labels[r]; cls = "lbl"; }
+      if (c === 2 && r >= 1 && r <= 6) inner = `<input id="in${r}" type="number" step="any" value="${defaults[r]}">`;
+      if (c === 2 && r === 7) inner = `<select id="in7"><option>P</option><option>C</option></select>`;
+      if (c === 2 && r === 8) inner = `<select id="in8"><option>A</option><option>E</option></select>`;
+      if (c === 2 && r === 9) cls = "res";
+      if (c === 1) style = "width:80px;min-width:80px;";
+      h += `<td id="c${r}_${c}" class="${cls}" style="${style}">${inner}</td>`;
+    }
+    h += "</tr>";
+  }
+  document.getElementById("sheet").innerHTML = h + "</tbody>";
+})();
+
+const cell = (r, c) => document.getElementById(`c${r}_${c}`);
+function setCell(r, c, v) { tree[r + "," + c] = v; cell(r, c).textContent = fmt(v); }
+
+// ---- Sub ClearTree()：清除 D1:M18（此處連同 n 較大時延伸的樹格一併清除）----
+function ClearTree() {
+  for (const k in tree) {
+    const [r, c] = k.split(",").map(Number);
+    cell(r, c).textContent = "";
+    delete tree[k];
+  }
+}
+
+// ---- Sub CRRTree() ----
+function CRRTree() {
+  const Spot = parseFloat(document.getElementById("in1").value);
+  const K    = parseFloat(document.getElementById("in2").value);
+  const T    = parseFloat(document.getElementById("in3").value);
+  const rf   = parseFloat(document.getElementById("in4").value);
+  const vol  = parseFloat(document.getElementById("in5").value);
+  const n    = parseInt(document.getElementById("in6").value, 10);
+  const OpType = document.getElementById("in7").value;
+  const ExType = document.getElementById("in8").value;
+
+  if ([Spot, K, T, rf, vol].some(isNaN) || isNaN(n)) { alert("請完整輸入數值。"); return; }
+  if (Spot <= 0 || K <= 0 || T <= 0 || vol <= 0) { alert("Spot、K、T、VoL 必須大於 0。"); return; }
+  if (n < 1 || n > 20) { alert("n 請輸入 1～20 的整數。"); return; }
+
+  const dt = T / n;
+  const u = Math.exp(vol * Math.sqrt(dt));
+  const d = 1 / u;
+  const p = (Math.exp(rf * dt) - d) / (u - d);
+  const disc = Math.exp(-rf * dt);
+
+  // 股價樹
+  const S = Array.from({ length: n + 1 }, () => new Array(n + 2).fill(0));
+  setCell(1, 4, "價格樹");
+  setCell(1, 5, Spot);
+  S[0][1] = Spot;
+  for (let t = 1; t <= n; t++) {
+    for (let j = 1; j <= t + 1; j++) {
+      S[t][j] = Spot * Math.pow(u, t - j + 1) * Math.pow(d, j - 1);
+      setCell(j, 5 + t, S[t][j]);
+    }
+  }
+
+  // 到期日報酬
+  const Op = Array.from({ length: n + 1 }, () => new Array(n + 2).fill(0));
+  for (let j = 1; j <= n + 1; j++) {
+    if (OpType === "C") Op[n][j] = Math.max(S[n][j] - K, 0);
+    else if (OpType === "P") Op[n][j] = Math.max(K - S[n][j], 0);
+  }
+
+  // 倒推其餘節點
+  setCell(10, 4, "選擇權樹");
+  for (let t = n - 1; t >= 0; t--) {
+    for (let j = 1; j <= t + 1; j++) {
+      const cont = disc * (p * Op[t + 1][j] + (1 - p) * Op[t + 1][j + 1]);
+      if (ExType === "A") {
+        if (OpType === "C") Op[t][j] = Math.max(S[t][j] - K, cont);
+        else if (OpType === "P") Op[t][j] = Math.max(K - S[t][j], cont);
+        setCell(9 + j, 5 + t, Op[t][j]);
+      } else if (ExType === "E") {
+        Op[t][j] = cont;
+        setCell(9 + j, 5 + t, Op[t][j]);
+      }
+    }
+  }
+  cell(9, 2).textContent = fmt(Op[0][1]);   // Cells(9, 2) = Op(0, 1)
+}
+
+document.getElementById("btnClear").addEventListener("click", ClearTree);
+document.getElementById("btnCalc").addEventListener("click", CRRTree);
+</script>
+</body>
+</html>
